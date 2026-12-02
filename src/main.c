@@ -8,6 +8,7 @@
 #include "tft.h"
 #include "hardware/i2c.h"
 #include "card_sensor.h"
+#include "motor_pio.h"
 
 #define STEP_PIN 10
 
@@ -23,22 +24,58 @@
 
 #include "game_port_proton.h"
 
-int main(void) {
-    stdio_init_all();
-    sleep_ms(800);
-    game_proton_init();
-    Game game;
-    game_init(&game, game_proton_create_io());
-    puts("[GAME] Keypad: digits / # enter / * erase-back / D stop");
+// //motor test
+// int main(void) {
+//     stdio_init_all();
+//     sleep_ms(1000);
+//     keypad_init();
+//     if (!motor_pio_init()) {
+//         puts("[MOTOR] Failed to claim two PIO state machines.");
+//         while (true) sleep_ms(1000);
+//     }
+//     puts("[MOTOR] PIO motor bench test; no automatic motion.");
+//     puts("1=base CW 20, 2=base CCW 20, 3=feed CW 20, 4=feed CCW 20");
+//     puts("D=stop both. All tests run at 100 STEP pulses/s.");
+//     bool was_base = false, was_feed = false;
+//     while (true) {
+//         char k = keypad_poll();
+//         if (k == 'D') {
+//             motor_pio_stop_all();
+//             puts("[MOTOR] STOPPED BOTH");
+//         } else if (k >= '1' && k <= '4') {
+//             MotorPioId id = (k == '1' || k == '2') ? MOTOR_PIO_BASE : MOTOR_PIO_FEED;
+//             bool cw = (k == '1' || k == '3');
+//             bool started = motor_pio_start(id, 200u, cw, 100u);
+//             printf("[MOTOR] Key=%c %s\n", k, started ? "moving 20 steps" : "busy/rejected");
+//         }
+//         bool b = motor_pio_busy(MOTOR_PIO_BASE);
+//         bool f = motor_pio_busy(MOTOR_PIO_FEED);
+//         if (was_base && !b) puts("[MOTOR] Base finished");
+//         if (was_feed && !f) puts("[MOTOR] Feed finished");
+//         was_base = b;
+//         was_feed = f;
+//         sleep_ms(2);
+//     }
+// }
 
-    for (;;) {
-        game_proton_poll();
-        char key = keypad_poll();
-        if (key) game_on_key(&game, key);
-        game_update(&game);
-        sleep_ms(5);
-    }
-}
+
+// //main game :)
+// int main(void) {
+//     stdio_init_all();
+//     sleep_ms(800);
+//     game_proton_init();
+//     Game game;
+//     game_init(&game, game_proton_create_io());
+//     puts("[GAME] Keypad: digits / # enter / * erase-back / D stop");
+
+//     for (;;) {
+//         game_proton_poll();
+//         char key = keypad_poll();
+//         if (key) game_on_key(&game, key);
+//         game_update(&game);
+//         sleep_ms(5);
+//     }
+// }
 
 // OPTICAL SENS TEST W SPI tft
 

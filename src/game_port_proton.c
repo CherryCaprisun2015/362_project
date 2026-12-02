@@ -1,5 +1,5 @@
-// Adapter for the older bundled Proton source files.
-// If your friend's NEW LCD driver has different names, edit ONLY this file.
+// Proton game adapter: LCD/TFT/keypad + dry-run or independent PIO motors.
+// Keep this separate from the main game state machine.
 #include "game_port_proton.h"
 #include "keypad.h"
 #include "lcd.h"
@@ -8,11 +8,18 @@
 #include "pico/stdlib.h"
 #include <stdio.h>
 #include <string.h>
+#include "motor.h"
+#include "hardware/gpio.h"
 
 // SAFE visual demonstration: no motor GPIO or motor supply is controlled.
 // Set to 0 only AFTER real nonblocking PIO motor callbacks are implemented.
 #ifndef GAME_DRY_RUN
-#define GAME_DRY_RUN 1
+#define GAME_DRY_RUN 0
+#endif
+
+#if !GAME_DRY_RUN
+#include "motor_pio.h"
+static bool motor_ready = false;
 #endif
 
 static bool lcd_ready = false;
@@ -158,12 +165,10 @@ static bool move_start(GameMotor motor, uint32_t steps, bool clockwise,
         clockwise ? "CW" : "CCW");
     return true;
 #else
-    (void)motor; (void)steps; (void)clockwise; (void)speed;
-    // TODO: call friend's NONBLOCKING PIO two-motor driver here.
-    // Don't call blocking motor_step_once() from here: game loop must
-    // keep polling the keypad (D=stop) and GP40 ADC while stepping.
-    // Returning false is an intentional safe failure, not pretend success.
-    return false;
+    // Motor 1 aims the rotating base; Motor 2 drives the card roller.
+    if (!motor_ready) return false;
+    MotorPioId id = motor == GAME_MOTOR_AIM ? MOTOR_PIO_BASE : MOTOR_PIO_FEED;
+    return motor_pio_start(id, steps, clockwise, speed);
 #endif
 }
 
@@ -174,9 +179,9 @@ static bool move_busy(GameMotor motor, void *u) {
     if (passed(sim_motors[motor].ends)) sim_motors[motor].active = false;
     return sim_motors[motor].active;
 #else
-    (void)motor;
-    // TODO: true until PIO reports its LAST pulse finished.
-    return false;
+    if (!motor_ready) return false;
+    MotorPioId id = motor == GAME_MOTOR_AIM ? MOTOR_PIO_BASE : MOTOR_PIO_FEED;
+    return motor_pio_busy(id);
 #endif
 }
 
@@ -185,8 +190,10 @@ static void move_stop(GameMotor motor, void *u) {
 #if GAME_DRY_RUN
     if (motor <= GAME_MOTOR_FEED) sim_motors[motor].active = false;
 #else
-    (void)motor;
-    // TODO: immediately stop each PIO state machine and disable the A4988.
+    if (motor_ready) {
+        MotorPioId id = motor == GAME_MOTOR_AIM ? MOTOR_PIO_BASE : MOTOR_PIO_FEED;
+        motor_pio_stop(id);
+    }
 #endif
 }
 
@@ -236,7 +243,20 @@ static bool sensor_event(void *u) {
 }
 
 void game_proton_init(void) {
+
+    // Disable both A4988 drivers at startup.
+    // ENABLE is active LOW, so HIGH means disabled.
+
+    gpio_init(MOTOR1_EN_PIN);
+    gpio_put(MOTOR1_EN_PIN, 1);
+    gpio_set_dir(MOTOR1_EN_PIN, GPIO_OUT);
+
+    gpio_init(MOTOR2_EN_PIN);
+    gpio_put(MOTOR2_EN_PIN, 1);
+    gpio_set_dir(MOTOR2_EN_PIN, GPIO_OUT);
+
     keypad_init();
+
     tft_init();
     tft_fill_screen(TFT_BLACK);
     // Teammate's native AiP31068L LCD: 7-bit I2C address 0x3E.
@@ -254,7 +274,10 @@ void game_proton_init(void) {
     printf("[GAME] DRY RUN: both motors and card events simulated; NO PHYSICAL DEALING.\n");
 #else
     card_sensor_init();
-    printf("[GAME] REAL SENSOR enabled. Motor HAL intentionally NOT implemented.\n");
+    motor_ready = motor_pio_init();
+    printf("[GAME] REAL SENSOR and TWO-MOTOR PIO mode selected. PIO init=%s\n",
+           motor_ready ? "OK" : "FAILED");
+    if (!motor_ready) puts("[GAME] Motors disabled; cannot start physical dealing.");
 #endif
     if (!lcd_ready) printf("[GAME] LCD unavailable. Prompts also logged to serial.\n");
 }

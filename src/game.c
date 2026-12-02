@@ -5,6 +5,13 @@
 #include <stdio.h>
 #include <string.h>
 
+// Temporary motor-only dealing test. Sensor calibration at setup is preserved,
+// but the feed stage advances after a fixed number of motor STEP pulses.
+// Set to 0 to restore sensor-confirmed dealing without reverting this file.
+#ifndef GAME_MOTOR_ONLY_TEST
+#define GAME_MOTOR_ONLY_TEST 1
+#endif
+
 // Extra time allowed for motor moves; the sensor must also clear after a card.
 #define GAME_ACTION_MARGIN_MS 2000u
 #define GAME_SENSOR_CLEAR_MS 1500u
@@ -67,7 +74,11 @@ static void go(Game *g, GameState state) {
     case GAME_CARDS: g->input_value = 0; g->input_digits = 0; input_prompt(g); break;
     case GAME_LAYOUT: paint(g, "Seating arrows", "# OK * Back"); break;
     case GAME_READY: paint(g, "Aim at Seat 1", "# Deal * Back"); break;
+#if GAME_MOTOR_ONLY_TEST
+    case GAME_DONE: paint(g, "Motion test done", "# = New game"); break;
+#else
     case GAME_DONE: paint(g, "Deal complete!", "# = New game"); break;
+#endif
     case GAME_STOPPED: paint(g, "MOTORS STOPPED", "# = New game"); break;
     case GAME_ERROR: paint(g, "DEALER ERROR", g->message); break;
     default: break;
@@ -102,6 +113,19 @@ void game_init(Game *g, GameIO io) {
     g->io = io;
     g->settings.player_count = 2;
     g->settings.cards_per_player = 5;
+#if GAME_MOTOR_ONLY_TEST
+    // SHORT, UNCALIBRATED MOTION TEST ONLY, NOT REAL SEAT GEOMETRY.
+    // For 2 players, aim motor moves 50 pulses to player 2.
+    // Each of the two feed commands makes 100 pulses (not a card count).
+    g->settings.aim_steps_per_rev = 100;
+    g->settings.aim_speed_hz = 100;
+    g->settings.feed_speed_hz = 100;
+    g->settings.feed_search_steps = 100;
+    g->settings.feed_tail_steps = 0; // Tail movement bypassed in this mode.
+    g->settings.pause_between_cards_ms = 900;
+    puts("[MOTOR TEST] Sensor calibrates at setup; no card sensing while feeding.");
+    puts("[MOTOR TEST] Only 2 players x 1 feed motion each is allowed.");
+#else
     // STARTING VALUES ONLY. 200-step motor x 1/16 microstepping,
     // 1:1 rotation drive. Adjust for actual gear ratio and microsteps.
     g->settings.aim_steps_per_rev = 3200;
@@ -110,6 +134,7 @@ void game_init(Game *g, GameIO io) {
     g->settings.feed_search_steps = 900;
     g->settings.feed_tail_steps = 120;
     g->settings.pause_between_cards_ms = 450;
+#endif
     go(g, GAME_WELCOME);
 }
 
@@ -122,14 +147,17 @@ static int32_t target_for_seat(const Game *g, uint8_t seat) {
 
 // Start a one-card feed only if the optical sensor is ready and chute is clear.
 static void begin_feed(Game *g) {
+#if !GAME_MOTOR_ONLY_TEST
+    // Normal operation: check the sensor before every card feed.
     if (!g->io.sensor_is_calibrated(g->io.user)) {
         fail(g, "Sensor not ready"); return;
     }
     if (g->io.sensor_present(g->io.user)) {
         fail(g, "Clear exit chute"); return;
     }
-    // Discard stale sensor events from before this one-card feed.
     (void)g->io.sensor_take_event(g->io.user);
+#endif
+    // Test mode deliberately does not consult the sensor while dealing.
     if (!g->io.move_start(GAME_MOTOR_FEED, g->settings.feed_search_steps,
                           true, g->settings.feed_speed_hz, g->io.user)) {
         fail(g, "Feed motor off"); return;
@@ -138,8 +166,16 @@ static void begin_feed(Game *g) {
     g->action_timeout_ms = duration_ms(g->settings.feed_search_steps,
                                         g->settings.feed_speed_hz) + GAME_ACTION_MARGIN_MS;
     g->state = GAME_FEEDING;
+#if GAME_MOTOR_ONLY_TEST
+    printf("[MOTOR TEST] Motor 2 FEED: %u pulses at %u pulses/s\n",
+           (unsigned)g->settings.feed_search_steps, (unsigned)g->settings.feed_speed_hz);
+#endif
     char l0[17], l1[17];
+#if GAME_MOTOR_ONLY_TEST
+    snprintf(l0, sizeof(l0), "Feed test P%u", (unsigned)(g->active_player + 1u));
+#else
     snprintf(l0, sizeof(l0), "Dealing P%u", (unsigned)(g->active_player + 1u));
+#endif
     snprintf(l1, sizeof(l1), "Card %u of %u", (unsigned)(g->dealt[g->active_player] + 1u),
              (unsigned)g->settings.cards_per_player);
     paint(g, l0, l1);
@@ -163,6 +199,10 @@ static void begin_next_card(Game *g) {
     g->action_timeout_ms = duration_ms(steps, g->settings.aim_speed_hz) +
                             GAME_ACTION_MARGIN_MS;
     g->state = GAME_TURNING;
+#if GAME_MOTOR_ONLY_TEST
+    printf("[MOTOR TEST] Motor 1 AIM: %lu pulses at %u pulses/s\n",
+           (unsigned long)steps, (unsigned)g->settings.aim_speed_hz);
+#endif
     char l0[17];
     snprintf(l0, sizeof(l0), "Aim at P%u", (unsigned)(g->active_player + 1u));
     paint(g, l0, clockwise ? "Turning clockwise" : "Turning backwards");
@@ -237,6 +277,14 @@ void game_on_key(Game *g, char key) {
         // Operator must physically point the dispenser toward Seat 1.
         if (key == '*') go(g, GAME_LAYOUT);
         if (key == '#') {
+#if GAME_MOTOR_ONLY_TEST
+            // Prevent accidental long, repeated motor motion during debugging.
+            if (g->settings.player_count != 2 || g->settings.cards_per_player != 1) {
+                paint(g, "Motor-only test", "Use 2P x 1 card");
+                return;
+            }
+#endif
+            // Preserve normal startup calibration and clear-chute check.
             if (!g->io.sensor_is_calibrated(g->io.user)) { fail(g, "Calibrate IR"); return; }
             if (g->io.sensor_present(g->io.user)) { fail(g, "Clear exit chute"); return; }
             memset(g->dealt, 0, sizeof(g->dealt));
@@ -261,7 +309,8 @@ void game_on_key(Game *g, char key) {
 }
 
 // Nonblocking update: call repeatedly in the main loop while dealing.
-// Progress advances only when each motor finishes and the sensor confirms a card.
+// Normal mode requires sensor-confirmed cards; motor-only test mode only
+// counts completed motor movements (and must NOT be used to deal real cards).
 void game_update(Game *g) {
     if (g->state < GAME_TURNING || g->state > GAME_BETWEEN_CARDS) return;
 
@@ -274,7 +323,26 @@ void game_update(Game *g) {
         } else if (timed_out(g)) fail(g, "Aim motor timeout");
         break;
     case GAME_FEEDING:
-        // Only the TCRT5000 card-detection event counts as a successful card.
+#if GAME_MOTOR_ONLY_TEST
+        // MOTOR TEST ONLY: a completed feed motion counts as a test iteration.
+        // No card sensor event is checked; THIS DOES NOT CONFIRM A CARD WAS DEALT.
+        if (!g->io.move_busy(GAME_MOTOR_FEED, g->io.user)) {
+            ++g->dealt[g->active_player];
+            ++g->dealt_total;
+            g->state = GAME_BETWEEN_CARDS;
+            g->action_started_ms = now(g);
+            g->action_timeout_ms = g->settings.pause_between_cards_ms;
+            char l0[17], l1[17];
+            snprintf(l0, sizeof(l0), "P%u feed done", (unsigned)(g->active_player + 1u));
+            snprintf(l1, sizeof(l1), "Motor test only");
+            printf("[MOTOR TEST] Feed motion complete: %u/%u\n",
+                   (unsigned)g->dealt_total, (unsigned)total_cards(g));
+            paint(g, l0, l1);
+        } else if (timed_out(g)) {
+            fail(g, "Feed motor timeout");
+        }
+#else
+        // NORMAL MODE: require TCRT5000 detection and chute clearance.
         if (g->io.sensor_take_event(g->io.user)) {
             g->io.move_stop(GAME_MOTOR_FEED, g->io.user);
             if (!g->io.move_start(GAME_MOTOR_FEED, g->settings.feed_tail_steps,
@@ -288,6 +356,7 @@ void game_update(Game *g) {
         } else if (!g->io.move_busy(GAME_MOTOR_FEED, g->io.user)) {
             fail(g, "No card detected");
         } else if (timed_out(g)) fail(g, "Feed motor timeout");
+#endif
         break;
     case GAME_FEED_TAIL:
         // Finish a short extra movement so the detected card fully exits.
